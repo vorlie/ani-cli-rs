@@ -1,17 +1,14 @@
-# ani-cli-rs 0.12.0
+# ani-cli-rs 0.12.1
 
-## Added
+## Fixed
 
-- Added automated GitHub Actions release builds (`.github/workflows/release.yml`) for Windows (`x86_64-pc-windows-msvc` ZIP and Inno Setup installer), Linux (`x86_64-unknown-linux-musl`), and macOS (`aarch64-apple-darwin` and `x86_64-apple-darwin`).
-- Enabled macOS binary packaging in `scripts/package-release.sh`, installation in `scripts/install.sh`, and self-updating (`ani-cli-rs -U` / `ani-cli-rs update`) on macOS.
-- Exposed `ani_lib::anikoto2_total_episodes` so CLI/library consumers can read Anikoto.cz episode totals without decoding provider IDs directly.
+- Handle `Esc` and `Ctrl+D` (EOF on empty input) in interactive text prompts (`Search anime` and `Search anime release schedule`) so users can exit cleanly without `Ctrl+C` (#48).
 
 ## Changed
 
-- Modularized the CLI binary (`src/bin_app/`) and library (`src/error/`, `src/providers/`, `src/player/`, `src/download/`, `src/util/`), consolidating duplicated HTTP, HLS expansion, caching, and subtitle handling logic.
-- Consolidated release version checking on `semver::Version`.
-- Replaced raw `eprintln!` debug/diagnostic output in `ani_lib` with `tracing::debug!` so library consumers control log verbosity cleanly.
+- Replaced `dialoguer::Input` with a custom `dialoguer::console`-backed text prompt preserving `ColorfulTheme` styling and standard line editing (`Backspace`, `Del`, `Home`/`End`, `Ctrl+A`/`Ctrl+E`, `Ctrl+U`, `Ctrl+W`, and `Ctrl+D` delete-at-cursor on non-empty input).
+- Updated documentation provider paths, clarified macOS release support, and reorganized MkDocs stylesheets.
 
 ## Verification
 
-- Verified formatting (`cargo fmt --check`), linting (`cargo clippy --all-targets`), CLI help (`cargo run -- --help`), and the full test suite (`cargo test --all-targets`: 100/100 passing on Windows).
+- Verified formatting (`cargo fmt --check`), linting (`cargo clippy --all-targets`), the full test suite (`cargo test --all-targets`: 103/103 passing), and PTY smoke tests for `Esc` and `Ctrl+D` exit behavior.
