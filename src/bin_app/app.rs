@@ -47,7 +47,10 @@ pub async fn run(cli: Cli) -> Result<()> {
             if !std::io::stdin().is_terminal() {
                 return Err(AniError::CommandRequiresQuery);
             }
-            prompt_text("Search anime release schedule")?
+            let Some(query) = prompt_text("Search anime release schedule")? else {
+                return Ok(());
+            };
+            query
         } else {
             cli.query.join(" ")
         };
@@ -108,7 +111,10 @@ pub async fn run(cli: Cli) -> Result<()> {
                 let query = if let Some(query) = initial_query.take() {
                     query
                 } else {
-                    prompt_text("Search anime")?
+                    let Some(query) = prompt_text("Search anime")? else {
+                        return Ok(());
+                    };
+                    query
                 };
                 let results = clients
                     .search_with_options(

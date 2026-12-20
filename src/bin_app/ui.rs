@@ -1,8 +1,14 @@
+use std::io;
+
 use ani_lib::{
     AniError, CatalogProvider, HistoryStore, Result, SearchResult, TranslationType,
     provider_from_show_id,
 };
-use dialoguer::{FuzzySelect, Input, MultiSelect, Select, theme::ColorfulTheme};
+use dialoguer::{
+    FuzzySelect, MultiSelect, Select,
+    console::{Key, Term, measure_text_width},
+    theme::{ColorfulTheme, Theme},
+};
 
 use super::app::{PlaybackContext, ProviderClients, adjacent_episode, play_or_download};
 
@@ -17,11 +23,170 @@ pub fn format_search_label(value: &SearchResult) -> String {
     format!("{} ({} episodes)", value.name, value.episodes)
 }
 
-pub fn prompt_text(prompt: &str) -> Result<String> {
-    Input::with_theme(&ColorfulTheme::default())
-        .with_prompt(prompt)
-        .interact_text()
-        .map_err(dialog_error)
+#[derive(Debug, Default)]
+struct PromptInput {
+    chars: Vec<char>,
+    cursor: usize,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum PromptAction {
+    Continue,
+    Submit(String),
+    Cancel,
+}
+
+impl PromptInput {
+    fn handle_key(&mut self, key: Key) -> PromptAction {
+        match key {
+            Key::Escape => PromptAction::Cancel,
+            Key::Char('\x04') => {
+                if self.chars.is_empty() {
+                    PromptAction::Cancel
+                } else {
+                    if self.cursor < self.chars.len() {
+                        self.chars.remove(self.cursor);
+                    }
+                    PromptAction::Continue
+                }
+            }
+            Key::Enter => {
+                if self.chars.is_empty() {
+                    PromptAction::Continue
+                } else {
+                    PromptAction::Submit(self.chars.iter().collect())
+                }
+            }
+            Key::Backspace => {
+                if self.cursor > 0 {
+                    self.cursor -= 1;
+                    self.chars.remove(self.cursor);
+                }
+                PromptAction::Continue
+            }
+            Key::Del => {
+                if self.cursor < self.chars.len() {
+                    self.chars.remove(self.cursor);
+                }
+                PromptAction::Continue
+            }
+            Key::ArrowLeft => {
+                self.cursor = self.cursor.saturating_sub(1);
+                PromptAction::Continue
+            }
+            Key::ArrowRight => {
+                if self.cursor < self.chars.len() {
+                    self.cursor += 1;
+                }
+                PromptAction::Continue
+            }
+            Key::Home | Key::Char('\x01') => {
+                self.cursor = 0;
+                PromptAction::Continue
+            }
+            Key::End | Key::Char('\x05') => {
+                self.cursor = self.chars.len();
+                PromptAction::Continue
+            }
+            Key::Char('\x15') => {
+                self.chars.drain(..self.cursor);
+                self.cursor = 0;
+                PromptAction::Continue
+            }
+            Key::Char('\x17') => {
+                let mut new_cursor = self.cursor;
+                while new_cursor > 0 && self.chars[new_cursor - 1].is_whitespace() {
+                    new_cursor -= 1;
+                }
+                while new_cursor > 0 && !self.chars[new_cursor - 1].is_whitespace() {
+                    new_cursor -= 1;
+                }
+                self.chars.drain(new_cursor..self.cursor);
+                self.cursor = new_cursor;
+                PromptAction::Continue
+            }
+            Key::Char(ch) if !ch.is_ascii_control() => {
+                self.chars.insert(self.cursor, ch);
+                self.cursor += 1;
+                PromptAction::Continue
+            }
+            _ => PromptAction::Continue,
+        }
+    }
+
+    fn text(&self) -> String {
+        self.chars.iter().collect()
+    }
+
+    fn tail_width(&self) -> usize {
+        let tail: String = self.chars[self.cursor..].iter().collect();
+        measure_text_width(&tail)
+    }
+}
+
+pub fn prompt_text(prompt: &str) -> Result<Option<String>> {
+    let term = Term::stderr();
+    if !term.is_term() {
+        return Err(dialog_error(dialoguer::Error::IO(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "not a terminal",
+        ))));
+    }
+
+    let theme = ColorfulTheme::default();
+    let mut prompt_prefix = String::new();
+    let _ = theme.format_input_prompt(&mut prompt_prefix, prompt, None);
+
+    let mut input = PromptInput::default();
+    let render_line = |term: &Term, input: &PromptInput| -> io::Result<()> {
+        term.clear_line()?;
+        term.write_str(&prompt_prefix)?;
+        term.write_str(&input.text())?;
+        let tail_width = input.tail_width();
+        if tail_width > 0 {
+            term.move_cursor_left(tail_width)?;
+        }
+        term.flush()
+    };
+
+    render_line(&term, &input).map_err(|err| dialog_error(err.into()))?;
+
+    loop {
+        let key = match term.read_key() {
+            Ok(key) => key,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::Interrupted
+                ) =>
+            {
+                let _ = term.clear_line();
+                let _ = term.flush();
+                return Ok(None);
+            }
+            Err(err) => return Err(dialog_error(err.into())),
+        };
+
+        match input.handle_key(key) {
+            PromptAction::Continue => {
+                render_line(&term, &input).map_err(|err| dialog_error(err.into()))?;
+            }
+            PromptAction::Cancel => {
+                term.clear_line().map_err(|err| dialog_error(err.into()))?;
+                term.flush().map_err(|err| dialog_error(err.into()))?;
+                return Ok(None);
+            }
+            PromptAction::Submit(value) => {
+                term.clear_line().map_err(|err| dialog_error(err.into()))?;
+                let mut selection = String::new();
+                let _ = theme.format_input_prompt_selection(&mut selection, prompt, &value);
+                term.write_line(&selection)
+                    .map_err(|err| dialog_error(err.into()))?;
+                term.flush().map_err(|err| dialog_error(err.into()))?;
+                return Ok(Some(value));
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -427,6 +592,61 @@ mod tests {
             SelectionPurpose::Download
                 .episode_prompt()
                 .contains("download")
+        );
+    }
+
+    #[test]
+    fn prompt_input_cancels_on_escape_and_ctrl_d_when_empty() {
+        let mut empty = PromptInput::default();
+        assert_eq!(empty.handle_key(Key::Escape), PromptAction::Cancel);
+        assert_eq!(empty.handle_key(Key::Char('\x04')), PromptAction::Cancel);
+
+        let mut typed = PromptInput::default();
+        for ch in "frieren".chars() {
+            assert_eq!(typed.handle_key(Key::Char(ch)), PromptAction::Continue);
+        }
+        assert_eq!(typed.handle_key(Key::Escape), PromptAction::Cancel);
+    }
+
+    #[test]
+    fn prompt_input_ctrl_d_deletes_at_cursor_when_non_empty() {
+        let mut input = PromptInput::default();
+        for ch in "abc".chars() {
+            input.handle_key(Key::Char(ch));
+        }
+        // At end of non-empty buffer, Ctrl+D does not exit.
+        assert_eq!(input.handle_key(Key::Char('\x04')), PromptAction::Continue);
+        assert_eq!(input.text(), "abc");
+
+        // In the middle of the buffer, Ctrl+D deletes the character under the cursor.
+        input.handle_key(Key::ArrowLeft);
+        input.handle_key(Key::ArrowLeft);
+        assert_eq!(input.handle_key(Key::Char('\x04')), PromptAction::Continue);
+        assert_eq!(input.text(), "ac");
+    }
+
+    #[test]
+    fn prompt_input_handles_editing_and_submit() {
+        let mut input = PromptInput::default();
+        // Empty Enter does not submit.
+        assert_eq!(input.handle_key(Key::Enter), PromptAction::Continue);
+
+        for ch in "one piece".chars() {
+            input.handle_key(Key::Char(ch));
+        }
+        input.handle_key(Key::Char('\x17')); // Ctrl+W deletes "piece"
+        assert_eq!(input.text(), "one ");
+        for ch in "punch".chars() {
+            input.handle_key(Key::Char(ch));
+        }
+        input.handle_key(Key::Home);
+        input.handle_key(Key::ArrowRight);
+        input.handle_key(Key::Backspace);
+        input.handle_key(Key::Char('O'));
+        input.handle_key(Key::End);
+        assert_eq!(
+            input.handle_key(Key::Enter),
+            PromptAction::Submit("One punch".into())
         );
     }
 }
